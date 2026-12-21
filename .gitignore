@@ -1,0 +1,5 @@
+build/
+xsdk/
+*.elf
+*.xex
+*.log
