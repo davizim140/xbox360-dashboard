@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.25)
+project(xbox360_dashboard C)
+add_executable(xbox360_dashboard src/main.c)
+set_target_properties(xbox360_dashboard PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
+target_compile_options(xbox360_dashboard PRIVATE -Wall -Wextra -Werror)
+xsdk_add_xex(xbox360_dashboard TITLE_ID 0x58444231 NAME "Xbox 360 Dashboard" VERSION 0.1.0.0)
