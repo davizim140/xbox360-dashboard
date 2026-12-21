@@ -1,2 +1,6 @@
-# Nome|caminho do XEX|cor RRGGBB
-# Aurora|Hdd1:\\Aurora\\Aurora.xex|36A2EB
+# NOVA Dashboard - biblioteca de jogos
+# Uma entrada por linha: Nome|caminho do XEX|cor RRGGBB
+# Os caminhos aceitos pelo xsdk incluem game:, hdd: e usb:.
+# Exemplo:
+# Aurora|hdd:\\Aurora\\Aurora.xex|36A2EB
+# Minecraft|usb:\\Games\\Minecraft\\default.xex|42B96B
