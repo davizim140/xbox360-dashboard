@@ -1,5 +1,7 @@
 #include <stdbool.h>
 #include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +28,7 @@ enum {
     TAB_GAMES = 0,
     TAB_MEDIA = 1,
     TAB_COUNT = 2,
-    MAX_GAMES = 32,
+    MAX_GAMES = 256,
     GAME_NAME_BYTES = 64,
     GAME_PATH_BYTES = 256,
     LINE_BYTES = 384
@@ -45,6 +47,12 @@ typedef struct {
 
 static Game games[MAX_GAMES];
 static uint32_t game_count;
+static uint32_t filtered_games[MAX_GAMES];
+static uint32_t filtered_count;
+static char search_query[64];
+static XAM_OVERLAPPED keyboard_overlapped;
+static uint16_t keyboard_text[64];
+static bool keyboard_pending;
 
 static bool pressed(const Controller *controller, uint16_t button)
 {
@@ -77,44 +85,163 @@ static void trim_line(char *line)
         line[--length] = '\0';
 }
 
-static void load_games(void)
+static char ascii_lower(char ch)
 {
-    FILE *file = fopen("game:/games.txt", "r");
-    if (file == NULL)
-        file = fopen("games.txt", "r");
-    if (file == NULL) {
-        xsdk_log_write("dashboard: games.txt not found beside the XEX");
+    return ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch;
+}
+
+static bool has_xex_extension(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot != NULL && ascii_lower(dot[1]) == 'x' &&
+           ascii_lower(dot[2]) == 'e' && ascii_lower(dot[3]) == 'x' && dot[4] == '\0';
+}
+
+static bool path_is_directory(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static void add_xex(const char *path, const char *filename)
+{
+    if (game_count >= MAX_GAMES)
         return;
+    Game *game = &games[game_count];
+    const char *dot = strrchr(filename, '.');
+    size_t name_length = dot != NULL ? (size_t)(dot - filename) : strlen(filename);
+    if (name_length == 0)
+        return;
+    if (name_length >= sizeof game->name)
+        name_length = sizeof game->name - 1;
+    memcpy(game->name, filename, name_length);
+    game->name[name_length] = '\0';
+    copy_field(game->path, sizeof game->path, path);
+    game->color = 0x365F88;
+    ++game_count;
+}
+
+static void scan_directory(const char *directory, unsigned depth)
+{
+    if (depth > 8 || game_count >= MAX_GAMES)
+        return;
+
+    DIR *dir = opendir(directory);
+    if (dir == NULL)
+        return;
+
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && game_count < MAX_GAMES) {
+        if (entry->d_name[0] == '.' &&
+            (entry->d_name[1] == '\0' ||
+             (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
+            continue;
+
+        char full_path[GAME_PATH_BYTES];
+        const int written = snprintf(full_path, sizeof full_path, "%s/%s",
+                                     directory, entry->d_name);
+        if (written <= 0 || (size_t)written >= sizeof full_path)
+            continue;
+
+        if (has_xex_extension(entry->d_name)) {
+            add_xex(full_path, entry->d_name);
+        } else if (path_is_directory(full_path)) {
+            scan_directory(full_path, depth + 1);
+        }
     }
+    closedir(dir);
+}
 
-    char line[LINE_BYTES];
-    while (game_count < MAX_GAMES && fgets(line, sizeof line, file) != NULL) {
-        trim_line(line);
-        if (line[0] == '\0' || line[0] == '#')
-            continue;
+static char ascii_lower_search(char ch)
+{
+    return ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch;
+}
 
-        char *name = line;
-        char *path = strchr(name, '|');
-        if (path == NULL)
-            continue;
-        *path++ = '\0';
-        char *color = strchr(path, '|');
-        if (color == NULL)
-            continue;
-        *color++ = '\0';
-
-        if (name[0] == '\0' || path[0] == '\0' || color[0] == '\0')
-            continue;
-
-        Game *game = &games[game_count++];
-        copy_field(game->name, sizeof game->name, name);
-        copy_field(game->path, sizeof game->path, path);
-        game->color = parse_color(color);
-        xsdk_log_write("dashboard: game %u: %s -> %s", (unsigned)game_count, game->name, game->path);
+static bool name_matches(const char *name, const char *query)
+{
+    if (query[0] == '\0')
+        return true;
+    for (size_t i = 0; name[i] != '\0'; ++i) {
+        size_t j = 0;
+        while (query[j] != '\0' && name[i + j] != '\0' &&
+               ascii_lower_search(name[i + j]) == ascii_lower_search(query[j]))
+            ++j;
+        if (query[j] == '\0')
+            return true;
     }
+    return false;
+}
 
-    fclose(file);
-    xsdk_log_write("dashboard: loaded %u games", (unsigned)game_count);
+static void rebuild_filter(void)
+{
+    filtered_count = 0;
+    for (uint32_t i = 0; i < game_count; ++i) {
+        if (name_matches(games[i].name, search_query))
+            filtered_games[filtered_count++] = i;
+    }
+}
+
+static void scan_games(void)
+{
+    game_count = 0;
+    xsdk_log_write("dashboard: scanning hdd and USB for XEX files");
+    scan_directory("hdd:/", 0);
+    scan_directory("usb:/", 0);
+    scan_directory("usb1:/", 0);
+    scan_directory("usb2:/", 0);
+    rebuild_filter();
+    xsdk_log_write("dashboard: found %u XEX files", (unsigned)game_count);
+}
+
+static void accept_keyboard_text(void)
+{
+    size_t i = 0;
+    while (i + 1 < sizeof search_query && keyboard_text[i] != 0) {
+        search_query[i] = keyboard_text[i] < 128 ? (char)keyboard_text[i] : '?';
+        ++i;
+    }
+    search_query[i] = '\0';
+    rebuild_filter();
+}
+
+static void open_search_keyboard(void)
+{
+    uint32_t user_index = XSDK_XAM_USER_NONE;
+    char gamertag[XSDK_XAM_GAMERTAG_BYTES];
+    (void)xsdk_xam_signed_in_user(&user_index, gamertag);
+
+    static const uint16_t title[] = { 'B','u','s','c','a','r',' ','X','E','X',0 };
+    static const uint16_t description[] = { 'D','i','g','i','t','e',' ','o',' ','n','o','m','e',' ','d','o',' ','j','o','g','o',0 };
+    uint16_t default_text[64] = { 0 };
+    for (size_t i = 0; i < sizeof search_query && search_query[i] != '\0'; ++i)
+        default_text[i] = (uint8_t)search_query[i];
+
+    memset(keyboard_text, 0, sizeof keyboard_text);
+    xsdk_xam_prepare(&keyboard_overlapped);
+    const uint32_t returned = xsdk_xam_keyboard(user_index, title, description,
+        default_text, keyboard_text, 64, &keyboard_overlapped);
+    const uint32_t result = xsdk_xam_returned(&keyboard_overlapped, returned);
+    if (result == ERROR_IO_PENDING) {
+        keyboard_pending = true;
+    } else if (result == ERROR_SUCCESS) {
+        accept_keyboard_text();
+    } else {
+        xsdk_log_write("dashboard: keyboard search failed: 0x%08X", (unsigned)result);
+    }
+}
+
+static void poll_search_keyboard(void)
+{
+    if (!keyboard_pending)
+        return;
+    const uint32_t result = xsdk_xam_wait(&keyboard_overlapped, 0, NULL);
+    if (result == ERROR_IO_INCOMPLETE)
+        return;
+    keyboard_pending = false;
+    if (result == ERROR_SUCCESS)
+        accept_keyboard_text();
+    else
+        xsdk_log_write("dashboard: keyboard search cancelled/failed: 0x%08X", (unsigned)result);
 }
 
 static void draw_header(uint32_t width, uint32_t tab)
@@ -144,32 +271,42 @@ static void draw_game_card(uint32_t x, uint32_t y, uint32_t index, bool selected
 
 static void draw_games(uint32_t width, uint32_t height, uint32_t selected)
 {
-    xsdk_text_draw(54, 142, 3, COLOR_WHITE, "Seus jogos");
-    xsdk_text_draw(56, 212, 1, COLOR_MUTED, "A sua biblioteca, em um unico lugar.");
+    xsdk_text_draw(54, 142, 3, COLOR_WHITE, "Biblioteca");
+    xsdk_text_draw(56, 212, 1, COLOR_MUTED, "Jogos encontrados automaticamente no HD e USB.");
 
-    if (game_count == 0) {
-        xsdk_text_draw(58, 310, 2, COLOR_ACCENT, "BIBLIOTECA VAZIA");
-        xsdk_text_draw(58, 360, 1, COLOR_MUTED, "Adicione entradas em games.txt ao lado do xbox360_dashboard.xex.");
-        xsdk_text_draw(58, 392, 1, COLOR_MUTED, "Formato: Nome|hdd:\\Jogos\\Jogo\\default.xex|36A2EB");
+    if (search_query[0] != '\0') {
+        char label[96];
+        (void)snprintf(label, sizeof label, "BUSCA: %s   [Y] ALTERAR   [B] LIMPAR", search_query);
+        xsdk_text_draw(58, 250, 1, COLOR_ACCENT, label);
     } else {
-        const uint32_t visible = game_count < 4 ? game_count : 4;
+        xsdk_text_draw(58, 250, 1, COLOR_MUTED, "[Y] BUSCAR XEX");
+    }
+
+    if (filtered_count == 0) {
+        xsdk_text_draw(58, 330, 2, COLOR_ACCENT,
+                       search_query[0] ? "NENHUM RESULTADO" : "NENHUM XEX ENCONTRADO");
+        xsdk_text_draw(58, 380, 1, COLOR_MUTED,
+                       search_query[0] ? "Pressione B para limpar a busca." :
+                       "Conecte o HD/USB com jogos e pressione X para atualizar.");
+    } else {
+        const uint32_t visible = filtered_count < 4 ? filtered_count : 4;
         const uint32_t first = selected < visible ? 0 : selected - visible + 1;
         const uint32_t left = 58;
         const uint32_t top = 300;
         const uint32_t gap = (width - 116) / 4;
         for (uint32_t i = 0; i < visible; ++i) {
-            const uint32_t game_index = first + i;
-            draw_game_card(left + i * gap, top, game_index, game_index == selected);
+            const uint32_t result_index = first + i;
+            draw_game_card(left + i * gap, top, filtered_games[result_index],
+                           result_index == selected);
         }
-        if (game_count > 4)
-            xsdk_text_draw(58, 420, 1, COLOR_MUTED, "Use esquerda/direita para percorrer a biblioteca.");
-        char count_text[48];
-        (void)snprintf(count_text, sizeof count_text, "%u JOGOS NA BIBLIOTECA", (unsigned)game_count);
+        char count_text[64];
+        (void)snprintf(count_text, sizeof count_text, "%u RESULTADOS / %u XEX",
+                       (unsigned)filtered_count, (unsigned)game_count);
         xsdk_text_draw(58, 470, 1, COLOR_MUTED, count_text);
     }
 
     xsdk_text_draw(56, (int32_t)height - 94, 1, COLOR_GREEN,
-                   "A  INICIAR JOGO     LB/RB  CATEGORIAS     BACK  SAIR");
+                   "A  INICIAR     Y  BUSCAR     X  ATUALIZAR     B  LIMPAR     BACK  SAIR");
 }
 
 static void draw_media(uint32_t height)
@@ -206,26 +343,38 @@ static void run(uint32_t width, uint32_t height)
         else
             controller.buttons = 0;
 
+        poll_search_keyboard();
         if (pressed(&controller, INPUT_GAMEPAD_BACK))
             break;
+        if (pressed(&controller, INPUT_GAMEPAD_Y) && tab == TAB_GAMES && !keyboard_pending)
+            open_search_keyboard();
+        if (pressed(&controller, INPUT_GAMEPAD_X) && tab == TAB_GAMES && !keyboard_pending) {
+            scan_games();
+            selected = 0;
+        }
+        if (pressed(&controller, INPUT_GAMEPAD_B) && search_query[0] != '\0') {
+            search_query[0] = '\0';
+            rebuild_filter();
+            selected = 0;
+        }
         if (pressed(&controller, INPUT_GAMEPAD_LEFT_SHOULDER) ||
             pressed(&controller, INPUT_GAMEPAD_RIGHT_SHOULDER))
             tab = (tab + 1) % TAB_COUNT;
-        if (pressed(&controller, INPUT_GAMEPAD_DPAD_LEFT) && tab == TAB_GAMES && game_count > 0)
-            selected = selected == 0 ? game_count - 1 : selected - 1;
-        if (pressed(&controller, INPUT_GAMEPAD_DPAD_RIGHT) && tab == TAB_GAMES && game_count > 0)
-            selected = (selected + 1) % game_count;
+        if (pressed(&controller, INPUT_GAMEPAD_DPAD_LEFT) && tab == TAB_GAMES && filtered_count > 0)
+            selected = selected == 0 ? filtered_count - 1 : selected - 1;
+        if (pressed(&controller, INPUT_GAMEPAD_DPAD_RIGHT) && tab == TAB_GAMES && filtered_count > 0)
+            selected = (selected + 1) % filtered_count;
         if (pressed(&controller, INPUT_GAMEPAD_DPAD_UP))
             tab = TAB_GAMES;
         if (pressed(&controller, INPUT_GAMEPAD_DPAD_DOWN))
             tab = TAB_MEDIA;
         if (pressed(&controller, INPUT_GAMEPAD_B))
             tab = TAB_GAMES;
-        if (pressed(&controller, INPUT_GAMEPAD_A) && tab == TAB_GAMES && game_count > 0) {
-            xsdk_log_write("dashboard: launching %s", games[selected].path);
-            if (xsdk_launch(games[selected].path, NULL, 0) != 0)
-                xsdk_log_write("dashboard: launch failed for %s (errno %d)",
-                               games[selected].path, errno);
+        if (pressed(&controller, INPUT_GAMEPAD_A) && tab == TAB_GAMES && filtered_count > 0 && !keyboard_pending) {
+            const Game *game = &games[filtered_games[selected]];
+            xsdk_log_write("dashboard: launching %s", game->path);
+            if (xsdk_launch(game->path, NULL, 0) != 0)
+                xsdk_log_write("dashboard: launch failed for %s (errno %d)", game->path, errno);
         }
 
         uint32_t address = 0;
@@ -242,7 +391,7 @@ static void run(uint32_t width, uint32_t height)
 int main(void)
 {
     xsdk_log_write("xbox360-dashboard: starting");
-    load_games();
+    scan_games();
 
     const NTSTATUS splash = xsdk_splash_show(SPLASH_MS);
     if (!NT_SUCCESS(splash))
