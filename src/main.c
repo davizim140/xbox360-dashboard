@@ -69,22 +69,6 @@ static void copy_field(char *destination, size_t capacity, const char *source)
     destination[length] = '\0';
 }
 
-static uint32_t parse_color(const char *text)
-{
-    char *end = NULL;
-    const unsigned long value = strtoul(text, &end, 16);
-    if (end == text || *end != '\0' || value > 0xFFFFFFUL)
-        return 0x365F88;
-    return (uint32_t)value;
-}
-
-static void trim_line(char *line)
-{
-    size_t length = strlen(line);
-    while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
-        line[--length] = '\0';
-}
-
 static char ascii_lower(char ch)
 {
     return ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch;
