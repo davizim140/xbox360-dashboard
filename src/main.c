@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,11 +153,14 @@ static void draw_games(uint32_t width, uint32_t height, uint32_t selected)
         xsdk_text_draw(58, 392, 1, COLOR_MUTED, "Formato: Nome|hdd:\\Jogos\\Jogo\\default.xex|36A2EB");
     } else {
         const uint32_t visible = game_count < 4 ? game_count : 4;
+        const uint32_t first = selected < visible ? 0 : selected - visible + 1;
         const uint32_t left = 58;
         const uint32_t top = 300;
         const uint32_t gap = (width - 116) / 4;
-        for (uint32_t i = 0; i < visible; ++i)
-            draw_game_card(left + i * gap, top, i, i == selected);
+        for (uint32_t i = 0; i < visible; ++i) {
+            const uint32_t game_index = first + i;
+            draw_game_card(left + i * gap, top, game_index, game_index == selected);
+        }
         if (game_count > 4)
             xsdk_text_draw(58, 420, 1, COLOR_MUTED, "Use esquerda/direita para percorrer a biblioteca.");
         char count_text[48];
