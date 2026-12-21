@@ -93,8 +93,9 @@ static char ascii_lower(char ch)
 static bool has_xex_extension(const char *name)
 {
     const char *dot = strrchr(name, '.');
-    return dot != NULL && ascii_lower(dot[1]) == 'x' &&
-           ascii_lower(dot[2]) == 'e' && ascii_lower(dot[3]) == 'x' && dot[4] == '\0';
+    return dot != NULL && strlen(dot) == 4 &&
+           ascii_lower(dot[1]) == 'x' &&
+           ascii_lower(dot[2]) == 'e' && ascii_lower(dot[3]) == 'x';
 }
 
 static bool path_is_directory(const char *path)
