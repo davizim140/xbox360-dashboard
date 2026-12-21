@@ -37,8 +37,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.xsdk-gcc
-            ~/.xsdk-gcc-work
+            ~/xsdk-gcc
+            ~/xsdk-gcc-work
             xsdk/build
           key: xsdk-${{ runner.os }}-${{ hashFiles('xsdk/tools/toolchain/*.patch') }}-gcc15-binutils247-newlib46
           restore-keys: |
@@ -47,7 +47,7 @@ jobs:
 
       - name: Build PowerPC xsdk toolchain
         run: |
-          PREFIX="$HOME/.xsdk-gcc" WORK="$HOME/.xsdk-gcc-work" JOBS="$(nproc)" bash xsdk/tools/toolchain/build.sh
+          PREFIX="$HOME/xsdk-gcc" WORK="$HOME/xsdk-gcc-work" JOBS="$(nproc)" bash xsdk/tools/toolchain/build.sh
 
       - name: Build xsdk runtime and host tools
         run: |
@@ -58,7 +58,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/xsdk/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$HOME/.xsdk-gcc" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
 
       - name: Compile XEX
