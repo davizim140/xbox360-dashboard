@@ -1,0 +1,2 @@
+# Nome|caminho do XEX|cor RRGGBB
+# Aurora|Hdd1:\\Aurora\\Aurora.xex|36A2EB
