@@ -54,6 +54,142 @@ static XAM_OVERLAPPED keyboard_overlapped;
 static uint16_t keyboard_text[64];
 static bool keyboard_pending;
 
+
+enum { MAX_FOLDERS = 8, MAX_DIRECTORY_ENTRIES = 48 };
+typedef struct { char name[64]; } FolderEntry;
+static char scan_roots[MAX_FOLDERS][GAME_PATH_BYTES];
+static uint32_t scan_root_count;
+static char browser_path[GAME_PATH_BYTES] = "hdd:/";
+static FolderEntry browser_entries[MAX_DIRECTORY_ENTRIES];
+static uint32_t browser_count;
+static uint32_t browser_selected;
+static bool folder_mode;
+static const char *const browser_devices[] = { "hdd:/", "usb:/", "usb1:/", "usb2:/" };
+static uint32_t browser_device;
+
+static void save_scan_roots(void)
+{
+    FILE *file = fopen("hdd:/nova-folders.cfg", "w");
+    if (file == NULL) {
+        xsdk_log_write("dashboard: cannot save folder settings");
+        return;
+    }
+    for (uint32_t i = 0; i < scan_root_count; ++i)
+        fprintf(file, "%s\\n", scan_roots[i]);
+    fclose(file);
+}
+
+static void load_scan_roots(void)
+{
+    FILE *file = fopen("hdd:/nova-folders.cfg", "r");
+    if (file == NULL)
+        return;
+    char line[GAME_PATH_BYTES];
+    while (scan_root_count < MAX_FOLDERS && fgets(line, sizeof line, file) != NULL) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\\n' || line[n - 1] == '\\r'))
+            line[--n] = '\\0';
+        if (n && path_is_directory(line))
+            copy_field(scan_roots[scan_root_count++], GAME_PATH_BYTES, line);
+    }
+    fclose(file);
+}
+
+static void open_folder_browser(void)
+{
+    folder_mode = true;
+    browser_device = 0;
+    copy_field(browser_path, sizeof browser_path, browser_devices[browser_device]);
+    browser_selected = 0;
+}
+
+static void list_browser_directories(void)
+{
+    browser_count = 0;
+    DIR *dir = opendir(browser_path);
+    if (dir == NULL)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && browser_count < MAX_DIRECTORY_ENTRIES) {
+        if (entry->d_name[0] == '.' &&
+            (entry->d_name[1] == '\\0' ||
+             (entry->d_name[1] == '.' && entry->d_name[2] == '\\0')))
+            continue;
+        char full[GAME_PATH_BYTES];
+        int n = snprintf(full, sizeof full, "%s%s%s", browser_path,
+                         browser_path[strlen(browser_path) - 1] == '/' ? "" : "/",
+                         entry->d_name);
+        if (n <= 0 || (size_t)n >= sizeof full || !path_is_directory(full))
+            continue;
+        copy_field(browser_entries[browser_count++].name,
+                   sizeof browser_entries[0].name, entry->d_name);
+    }
+    closedir(dir);
+    if (browser_selected >= browser_count)
+        browser_selected = browser_count ? browser_count - 1 : 0;
+}
+
+static void enter_browser_directory(void)
+{
+    if (browser_count == 0)
+        return;
+    char next[GAME_PATH_BYTES];
+    int n = snprintf(next, sizeof next, "%s%s%s", browser_path,
+                     browser_path[strlen(browser_path) - 1] == '/' ? "" : "/",
+                     browser_entries[browser_selected].name);
+    if (n > 0 && (size_t)n < sizeof next) {
+        copy_field(browser_path, sizeof browser_path, next);
+        browser_selected = 0;
+        list_browser_directories();
+    }
+}
+
+static void parent_browser_directory(void)
+{
+    size_t n = strlen(browser_path);
+    while (n > 0 && browser_path[n - 1] == '/')
+        browser_path[--n] = '\\0';
+    while (n > 0 && browser_path[n - 1] != '/')
+        browser_path[--n] = '\\0';
+    if (n == 0) {
+        copy_field(browser_path, sizeof browser_path, browser_devices[browser_device]);
+    } else if (n == 4 && browser_path[3] == ':') {
+        browser_path[n] = '\\0';
+        strcat(browser_path, "/");
+    }
+    browser_selected = 0;
+    list_browser_directories();
+}
+
+static void add_browser_folder(void)
+{
+    for (uint32_t i = 0; i < scan_root_count; ++i)
+        if (strcmp(scan_roots[i], browser_path) == 0)
+            return;
+    if (scan_root_count >= MAX_FOLDERS)
+        return;
+    copy_field(scan_roots[scan_root_count++], GAME_PATH_BYTES, browser_path);
+    save_scan_roots();
+    xsdk_log_write("dashboard: added scan folder %s", browser_path);
+}
+
+static void draw_folder_browser(uint32_t width, uint32_t height)
+{
+    xsdk_text_draw(54, 142, 3, COLOR_WHITE, "Pastas de jogos");
+    xsdk_text_draw(56, 212, 1, COLOR_ACCENT, browser_path);
+    xsdk_text_draw(56, 250, 1, COLOR_MUTED, "A abrir pasta  Y adicionar pasta  B voltar");
+    const uint32_t visible = browser_count < 8 ? browser_count : 8;
+    for (uint32_t i = 0; i < visible; ++i)
+        xsdk_text_draw(64, 300 + (int32_t)i * 34, 1,
+                       i == browser_selected ? COLOR_ACCENT : COLOR_WHITE,
+                       browser_entries[i].name);
+    char count[64];
+    (void)snprintf(count, sizeof count, "%u/%u pastas configuradas",
+                   (unsigned)scan_root_count, (unsigned)MAX_FOLDERS);
+    xsdk_text_draw(56, (int32_t)height - 94, 1, COLOR_GREEN, count);
+    (void)width;
+}
+
 static bool pressed(const Controller *controller, uint16_t button)
 {
     return (controller->buttons & button) != 0 &&
@@ -368,7 +504,14 @@ static void run(uint32_t width, uint32_t height)
             xsdk_log_write("dashboard: xsdk_present_begin failed: 0x%08X", (unsigned)status);
             break;
         }
-        draw_frame(address, width, height, tab, selected);
+        if (folder_mode) {
+            xsdk_gpu_set_target(width, height);
+            draw_header(width, tab);
+            draw_folder_browser(width, height);
+            xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
+        } else {
+            draw_frame(address, width, height, tab, selected);
+        }
         xsdk_present_end();
     }
 }
